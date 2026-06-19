@@ -110,7 +110,14 @@ function Connect-AzHSession {
     }
 
     switch ($PSCmdlet.ParameterSetName) {
-        { $_ -in 'DeviceCode', 'Interactive', 'ClientSecret', 'Certificate' } {
+        'ClientSecret' {
+            # Enterprise application via the OAuth2 client-credentials grant. This
+            # is a plain token POST (matching AzureHound's GenericAuthStrategy) and
+            # needs no Az module; tokens are minted per resource on demand.
+            $session | Add-Member -NotePropertyName ClientId -NotePropertyValue $ApplicationId
+            $session | Add-Member -NotePropertyName ClientSecret -NotePropertyValue ([System.Net.NetworkCredential]::new('', $ClientSecret).Password)
+        }
+        { $_ -in 'DeviceCode', 'Interactive', 'Certificate' } {
             Assert-AzHAzAccountsModule
             $connect = @{ Tenant = $TenantId; WarningAction = 'SilentlyContinue' }
             if ($TenantId) { $connect.Tenant = $TenantId } else { $connect.Remove('Tenant') }
@@ -118,11 +125,6 @@ function Connect-AzHSession {
             switch ($PSCmdlet.ParameterSetName) {
                 'DeviceCode'   { $connect.UseDeviceAuthentication = $true }
                 'Interactive'  { } # default Connect-AzAccount opens the browser auth-code flow
-                'ClientSecret' {
-                    $cred = [pscredential]::new($ApplicationId, $ClientSecret)
-                    $connect.ServicePrincipal = $true
-                    $connect.Credential = $cred
-                }
                 'Certificate' {
                     $connect.ServicePrincipal = $true
                     $connect.ApplicationId = $ApplicationId
@@ -186,6 +188,26 @@ function Request-AzHTokenViaRefresh {
     }
 }
 
+function Request-AzHTokenViaClientSecret {
+    # OAuth2 client-credentials grant for an enterprise application (no Az module).
+    param(
+        [Parameter(Mandatory)]$Session,
+        [Parameter(Mandatory)][string]$Resource  # full resource URL
+    )
+    $endpoint = "$($Session.Environment.Authority)/$($Session.TenantId)/oauth2/v2.0/token"
+    $body = @{
+        client_id     = $Session.ClientId
+        client_secret = $Session.ClientSecret
+        grant_type    = 'client_credentials'
+        scope         = "$Resource/.default"
+    }
+    $resp = Invoke-RestMethod -Method Post -Uri $endpoint -Body $body -ContentType 'application/x-www-form-urlencoded' -ErrorAction Stop
+    return @{
+        Token   = $resp.access_token
+        Expires = (Get-Date).ToUniversalTime().AddSeconds([int]$resp.expires_in)
+    }
+}
+
 function Get-AzHToken {
     # Return a valid bearer token string for the requested resource, acquiring or
     # refreshing as needed. $Resource is 'Graph' or 'Arm'.
@@ -206,6 +228,9 @@ function Get-AzHToken {
         }
         'RefreshToken' {
             $entry = Request-AzHTokenViaRefresh -Session $Session -Resource $resourceUrl
+        }
+        'ClientSecret' {
+            $entry = Request-AzHTokenViaClientSecret -Session $Session -Resource $resourceUrl
         }
         default {
             # Az.Accounts-backed flows: Az manages refresh internally.

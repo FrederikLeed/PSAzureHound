@@ -47,6 +47,22 @@ AzureHound output file.
 `-IncludeKinds AZUser,AZGroup,...` restricts emission to specific node kinds (dependency data is still
 collected as needed).
 
+### Creating the app registration
+
+`tools/New-PSAzureHoundAppRegistration.ps1` bootstraps an enterprise application end to end. Run it as
+a Global Administrator (it uses device-code sign-in and needs no modules): it creates the app +
+service principal, adds the Microsoft Graph permissions, grants admin consent, creates a secret, and
+assigns the Azure RBAC **Reader** role so ARM data can be read.
+
+```powershell
+./tools/New-PSAzureHoundAppRegistration.ps1 -TenantId contoso.onmicrosoft.com -FullPermissions
+```
+
+- `Directory.Read.All` is always added; `-FullPermissions` also adds `AuditLog.Read.All`
+  (users' `signInActivity`) and `RoleManagement.Read.All` (PIM role-management policies).
+- Reader is assigned on every visible subscription by default; use `-SubscriptionId`,
+  `-ManagementGroupId`, or `-SkipRbac` to control scope.
+
 ### Authentication and MFA
 
 AzureHound's "user auth" is the ROPC password grant, which Azure AD blocks for any MFA-enabled user.

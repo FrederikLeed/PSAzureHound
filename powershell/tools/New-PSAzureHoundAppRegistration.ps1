@@ -145,11 +145,11 @@ Write-Host "  appId (client id): $($app.appId)"
 $sp = Invoke-Graph -Method POST -Path '/servicePrincipals' -Body @{ appId = $app.appId }
 Write-Host "  service principal object id: $($sp.id)"
 
-# Client secret.
-$pwd = Invoke-Graph -Method POST -Path "/applications/$($app.id)/addPassword" -Body @{
+# Client secret. (Avoid $pwd: it collides with the automatic $PWD variable.)
+$passwordCred = Invoke-Graph -Method POST -Path "/applications/$($app.id)/addPassword" -Body @{
     passwordCredential = @{ displayName = 'PSAzureHound'; endDateTime = (Get-Date).AddDays($SecretValidityDays).ToString('o') }
 }
-$secret = $pwd.secretText
+$secret = $passwordCred.secretText
 
 # --- admin consent (app role assignments to the Graph SP) -------------------
 Write-Host 'Granting admin consent for Graph permissions...' -ForegroundColor Cyan

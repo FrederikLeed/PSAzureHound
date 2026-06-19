@@ -84,12 +84,20 @@ function Get-AzHResourceContext {
 
 function Test-AzHGraphAuthDenied {
     param($ErrorRecord)
-    $msg = "$($ErrorRecord.Exception.Message)"
+    # Inspect both the exception message and the Graph JSON error body; the body
+    # (ErrorDetails.Message) carries the real Graph error code, whereas the
+    # exception message is often just the generic "403 (Forbidden)" status line.
+    $msg = "$($ErrorRecord.Exception.Message) $($ErrorRecord.ErrorDetails.Message)"
     $lower = $msg.ToLowerInvariant()
     if ($msg -match 'Authentication_MSGraphPermissionMissing' -and $lower -match 'auditlog\.read\.all') { return $true }
     if ($msg -match 'UnknownError' -and $lower -match 'does not have authorization') { return $true }
     if ($msg -match 'Authentication_RequestFromUnsupportedUserRole') { return $true }
     return $false
+}
+
+function Get-AzHHttpStatus {
+    param($ErrorRecord)
+    try { return [int]$ErrorRecord.Exception.Response.StatusCode } catch { return $null }
 }
 
 # --- strategy implementations ----------------------------------------------
@@ -109,7 +117,10 @@ function Invoke-AzHStrategy_GraphRoot {
             $collected = @(Invoke-AzHGraph -Session $Ctx.Session -Path $Spec.Path -Version $Spec.Version -Select $withActivity -Filter $Spec.Filter -Top $Spec.Top)
         }
         catch {
-            if (Test-AzHGraphAuthDenied $_) {
+            # signInActivity needs AuditLog.Read.All; without it Graph returns 403
+            # (sometimes a generic status, sometimes a specific error code). On any
+            # such denial, retry the list without signInActivity.
+            if ((Get-AzHHttpStatus $_) -eq 403 -or (Test-AzHGraphAuthDenied $_)) {
                 Write-Warning "Authorization denied for signInActivity (missing AuditLog.Read.All); retrying without it."
                 $collected = @(Invoke-AzHGraph -Session $Ctx.Session -Path $Spec.Path -Version $Spec.Version -Select $Spec.Select -Filter $Spec.Filter -Top $Spec.Top)
             }

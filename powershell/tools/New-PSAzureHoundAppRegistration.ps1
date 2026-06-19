@@ -71,12 +71,9 @@ $azPsClientId = '1950a258-227b-4e31-a9cf-717495945fc2'
 $graphAppId   = '00000003-0000-0000-c000-000000000000'   # Microsoft Graph
 $readerRoleId = 'acdd72a7-3385-48ef-bd42-f606fba81ae7'   # Azure RBAC Reader
 
-# Microsoft Graph application permission (app role) ids.
-$graphAppRoles = @{
-    'Directory.Read.All'      = '7ab1d382-f21e-4acd-a863-ba3e13f7da61'
-    'AuditLog.Read.All'       = 'b0afded3-3588-46d8-8b3d-9842eff778da'
-    'RoleManagement.Read.All' = 'c7fbd983-d9aa-4fa7-84b8-39d2cbc2e0d6'
-}
+# Microsoft Graph application permissions (app roles), referenced by name. Their
+# ids are resolved at runtime from the Graph service principal's appRoles so a
+# stale/incorrect hardcoded GUID can never break the script.
 $wantedPerms = @('Directory.Read.All')
 if ($FullPermissions) { $wantedPerms += 'AuditLog.Read.All', 'RoleManagement.Read.All' }
 
@@ -128,11 +125,22 @@ function Invoke-Graph {
     Invoke-RestMethod -Method $Method -Uri $uri -Headers $graphHeaders -Body $json
 }
 
+# --- resolve Graph app-role ids from the live service principal -------------
+Write-Host 'Resolving Microsoft Graph permission ids...' -ForegroundColor Cyan
+$graphSp = (Invoke-Graph -Method GET -Path "/servicePrincipals?`$filter=appId eq '$graphAppId'").value[0]
+$roleIdByValue = @{}
+foreach ($r in $graphSp.appRoles) { $roleIdByValue[$r.value] = $r.id }
+$resolved = @()
+foreach ($perm in $wantedPerms) {
+    if ($roleIdByValue.ContainsKey($perm)) { $resolved += $perm; Write-Host "  $perm -> $($roleIdByValue[$perm])" }
+    else { Write-Warning "  app role '$perm' not found on Microsoft Graph; skipping" }
+}
+
 # --- create the app registration -------------------------------------------
 Write-Host "Creating app registration '$DisplayName'..." -ForegroundColor Cyan
 $requiredResourceAccess = @(@{
     resourceAppId  = $graphAppId
-    resourceAccess = @($wantedPerms | ForEach-Object { @{ id = $graphAppRoles[$_]; type = 'Role' } })
+    resourceAccess = @($resolved | ForEach-Object { @{ id = $roleIdByValue[$_]; type = 'Role' } })
 })
 $app = Invoke-Graph -Method POST -Path '/applications' -Body @{
     displayName            = $DisplayName
@@ -145,25 +153,27 @@ Write-Host "  appId (client id): $($app.appId)"
 $sp = Invoke-Graph -Method POST -Path '/servicePrincipals' -Body @{ appId = $app.appId }
 Write-Host "  service principal object id: $($sp.id)"
 
-# Client secret. (Avoid $pwd: it collides with the automatic $PWD variable.)
+# Client secret FIRST, so a later consent/RBAC hiccup never costs you the creds.
+# (Avoid $pwd: it collides with the automatic $PWD variable.)
 $passwordCred = Invoke-Graph -Method POST -Path "/applications/$($app.id)/addPassword" -Body @{
     passwordCredential = @{ displayName = 'PSAzureHound'; endDateTime = (Get-Date).AddDays($SecretValidityDays).ToString('o') }
 }
 $secret = $passwordCred.secretText
 
 # --- admin consent (app role assignments to the Graph SP) -------------------
+# Best-effort: a failure on one permission must not abort the whole run.
 Write-Host 'Granting admin consent for Graph permissions...' -ForegroundColor Cyan
-$graphSp = (Invoke-Graph -Method GET -Path "/servicePrincipals?`$filter=appId eq '$graphAppId'").value[0]
-foreach ($perm in $wantedPerms) {
+foreach ($perm in $resolved) {
     try {
         Invoke-Graph -Method POST -Path "/servicePrincipals/$($sp.id)/appRoleAssignments" -Body @{
-            principalId = $sp.id; resourceId = $graphSp.id; appRoleId = $graphAppRoles[$perm]
+            principalId = $sp.id; resourceId = $graphSp.id; appRoleId = $roleIdByValue[$perm]
         } | Out-Null
         Write-Host "  consented: $perm"
     }
     catch {
-        if ("$($_.Exception.Message)" -match 'already exists|Permission being assigned already exists') { Write-Host "  already consented: $perm" }
-        else { throw }
+        $detail = "$($_.ErrorDetails.Message) $($_.Exception.Message)"
+        if ($detail -match 'already exists') { Write-Host "  already consented: $perm" }
+        else { Write-Warning "  consent failed for ${perm}: $detail" }
     }
 }
 
@@ -207,7 +217,7 @@ Write-Host '==================== PSAzureHound app registration =================
 Write-Host "TenantId      : $TenantId"
 Write-Host "ApplicationId : $($app.appId)"
 Write-Host "ClientSecret  : $secret"
-Write-Host "Permissions   : $($wantedPerms -join ', ')"
+Write-Host "Permissions   : $($resolved -join ', ')"
 Write-Host "Secret expires: $((Get-Date).AddDays($SecretValidityDays).ToString('yyyy-MM-dd'))"
 Write-Host '-----------------------------------------------------------------------'
 Write-Host 'Run a collection with:' -ForegroundColor Cyan

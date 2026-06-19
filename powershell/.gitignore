@@ -1,0 +1,13 @@
+# Local secrets - NEVER commit these
+.env
+.env.*
+*.env
+*.secret
+creds*.json
+secrets/
+
+# Collection output (contains tenant data)
+out/
+azurehound*.json
+*.scan.json
+*.bloodhound.json

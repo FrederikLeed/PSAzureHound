@@ -95,11 +95,18 @@ counts, kinds present in only one, and per-id object sets):
 ./tools/Compare-Parity.ps1 -GoFile azurehound.go.json -PsFile psazurehound.json
 ```
 
-Validated against a live tenant: **1692 vs 1692 objects, every kind matching, zero per-id
-differences.** The only remaining field-level difference is that Go renders certain empty struct
-fields as `{}` (e.g. `signInActivity`, `mailboxSettings`) due to Go's `omitempty` not dropping empty
-structs; these carry no data. PSAzureHound drops null/empty fields instead (and does not replicate
-Go's lossy dropping of `false`/`0` values).
+Validated against a live tenant with full permissions: **1856 vs 1856 objects, every kind matching,
+zero per-id differences**, and the 144 PIM `roleManagementPolicyAssignment` objects match on every
+computed field. The only field-level difference is that Go renders certain empty struct fields as
+`{}` (e.g. `signInActivity`, `mailboxSettings`) due to Go's `omitempty` not dropping empty structs;
+these carry no data. PSAzureHound drops null/empty fields instead (and does not replicate Go's lossy
+dropping of `false`/`0` values).
+
+**Determinism note (PIM policies):** AzureHound computes the `endUserAssignment*` flags by applying
+every policy rule with last-one-wins and no target filter. Microsoft Graph returns `policy.rules` in
+an unstable order, so AzureHound's own output for those flags can change between runs for any role
+whose enablement rules differ by target. PSAzureHound instead resolves them from the
+`caller=EndUser, level=Assignment` rule, which is deterministic and matches the field semantics.
 
 ## Known parity caveats (faithful to upstream)
 

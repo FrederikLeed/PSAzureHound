@@ -362,43 +362,53 @@ function Invoke-AzHStrategy_GraphPimPolicy {
     $items = Invoke-AzHGraph -Session $Ctx.Session -Path '/policies/roleManagementPolicyAssignments' -Version 'v1.0' `
         -Filter "scopeId eq '/' and scopeType eq 'Directory'" -Expand 'policy($expand=rules)'
     foreach ($item in $items) {
+        # These fields describe the END-USER ASSIGNMENT (activation) requirements,
+        # so resolve them from the rule whose target is caller=EndUser,
+        # level=Assignment. AzureHound instead applies every rule with last-one-
+        # wins and no target filter, which is ORDER-DEPENDENT: Microsoft Graph
+        # returns policy.rules in an unstable order, so AzureHound's own result for
+        # a policy whose enablement rules differ by target is non-deterministic.
+        # Filtering to the end-user assignment rule is deterministic and correct.
         $requiresApproval = $false; $capContext = $false
-        $userApprovers = [System.Collections.Generic.List[string]]::new()
-        $groupApprovers = [System.Collections.Generic.List[string]]::new()
+        $userApprovers = @(); $groupApprovers = @()
         $requiresMFA = $false; $requiresJust = $false; $requiresTicket = $false
 
         foreach ($rule in @($item.policy.rules)) {
             $type = [string]$rule.'@odata.type'
-            # Only the end-user assignment rules drive these flags.
-            $isEndUser = ($rule.target -and $rule.target.caller -eq 'EndUser')
+            if (-not ($rule.target -and $rule.target.caller -eq 'EndUser' -and $rule.target.level -eq 'Assignment')) { continue }
             if ($type -like '*unifiedRoleManagementPolicyApprovalRule') {
-                if ($rule.setting) { $requiresApproval = [bool]$rule.setting.isApprovalRequired }
+                $u = [System.Collections.Generic.List[string]]::new()
+                $g = [System.Collections.Generic.List[string]]::new()
                 foreach ($stage in @($rule.setting.approvalStages)) {
                     foreach ($approver in @($stage.primaryApprovers)) {
                         $at = [string]$approver.'@odata.type'
-                        if ($at -like '*singleUser' -and $approver.userId) { $userApprovers.Add([string]$approver.userId) }
-                        elseif ($at -like '*groupMembers' -and $approver.groupId) { $groupApprovers.Add([string]$approver.groupId) }
+                        if ($at -like '*singleUser') { $u.Add([string]$approver.userId) }
+                        elseif ($at -like '*groupMembers') { $g.Add([string]$approver.groupId) }
                     }
                 }
+                $userApprovers = $u.ToArray(); $groupApprovers = $g.ToArray()
+                $requiresApproval = [bool]$rule.setting.isApprovalRequired
             }
-            elseif ($type -like '*unifiedRoleManagementPolicyEnablementRule' -and $isEndUser) {
+            elseif ($type -like '*unifiedRoleManagementPolicyEnablementRule') {
                 $enabled = @($rule.enabledRules)
-                if ($enabled -contains 'MultiFactorAuthentication') { $requiresMFA = $true }
-                if ($enabled -contains 'Justification') { $requiresJust = $true }
-                if ($enabled -contains 'Ticketing') { $requiresTicket = $true }
+                $requiresMFA    = [bool]($enabled -contains 'MultiFactorAuthentication')
+                $requiresJust   = [bool]($enabled -contains 'Justification')
+                $requiresTicket = [bool]($enabled -contains 'Ticketing')
             }
             elseif ($type -like '*unifiedRoleManagementPolicyAuthenticationContextRule') {
                 $capContext = [bool]$rule.isEnabled
             }
         }
 
+        # Go embeds the entire raw assignment (policyId, scopeId, scopeType, the
+        # expanded policy + rules) and then adds the flattened fields. Pass the raw
+        # item through verbatim, then append the computed fields (omitempty).
         $data = [ordered]@{}
-        if ($item.id) { $data['id'] = $item.id }
-        if ($item.roleDefinitionId) { $data['roleDefinitionId'] = $item.roleDefinitionId }
+        foreach ($p in $item.PSObject.Properties) { $data[$p.Name] = $p.Value }
         if ($requiresApproval) { $data['endUserAssignmentRequiresApproval'] = $true }
         if ($capContext)       { $data['endUserAssignmentRequiresCAPAuthenticationContext'] = $true }
-        if ($userApprovers.Count)  { $data['endUserAssignmentUserApprovers'] = $userApprovers.ToArray() }
-        if ($groupApprovers.Count) { $data['endUserAssignmentGroupApprovers'] = $groupApprovers.ToArray() }
+        if (@($userApprovers).Count)  { $data['endUserAssignmentUserApprovers'] = $userApprovers }
+        if (@($groupApprovers).Count) { $data['endUserAssignmentGroupApprovers'] = $groupApprovers }
         if ($requiresMFA)    { $data['endUserAssignmentRequiresMFA'] = $true }
         if ($requiresJust)   { $data['endUserAssignmentRequiresJustification'] = $true }
         if ($requiresTicket) { $data['endUserAssignmentRequiresTicketInformation'] = $true }

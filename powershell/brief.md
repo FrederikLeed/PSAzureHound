@@ -22,11 +22,15 @@ which is used as the parity oracle (diff Go output vs PowerShell output on the s
 ## Status
 
 Functional and validated for 1:1 parity with the Go collector, on branch `feature/powershell-port`.
-A live run against a test tenant produced **1692 objects matching the Go `azurehound` output exactly**
-(every kind, zero per-id differences; verified with `tools/Compare-Parity.ps1`). The only field-level
+A live full-permission run against a test tenant produced **1856 objects matching the Go `azurehound`
+output exactly** (every kind, zero per-id differences; verified with `tools/Compare-Parity.ps1`), and
+all 144 PIM `roleManagementPolicyAssignment` objects match on every computed field. The only field-level
 difference is Go rendering some empty structs as `{}` (no data). Auth layer, REST engine, declarative
 collector registry, engine, `Invoke-PSAzureHound`, the app-registration bootstrap, and the parity
 harness are all in place.
+
+Notably, the parity work surfaced a non-determinism bug in AzureHound's PIM policy handling (it relies
+on Microsoft Graph's unstable rule ordering); PSAzureHound resolves those flags deterministically.
 
 The parity comparison surfaced and fixed four divergences: typed ARM role-assignment kinds are cached
 for derivations but not emitted by the aggregate; storage is excluded from the aggregate; federated

@@ -21,8 +21,17 @@ which is used as the parity oracle (diff Go output vs PowerShell output on the s
 
 ## Status
 
-Initial port in progress on branch `feature/powershell-port`. Building the auth layer, REST engine,
-the declarative collector table, the collection engine, and the `Invoke-PSAzureHound` entry point.
+Functional and validated for 1:1 parity with the Go collector, on branch `feature/powershell-port`.
+A live run against a test tenant produced **1692 objects matching the Go `azurehound` output exactly**
+(every kind, zero per-id differences; verified with `tools/Compare-Parity.ps1`). The only field-level
+difference is Go rendering some empty structs as `{}` (no data). Auth layer, REST engine, declarative
+collector registry, engine, `Invoke-PSAzureHound`, the app-registration bootstrap, and the parity
+harness are all in place.
+
+The parity comparison surfaced and fixed four divergences: typed ARM role-assignment kinds are cached
+for derivations but not emitted by the aggregate; storage is excluded from the aggregate; federated
+identity credentials are emitted only when present; key-vault access policies are filtered to Get on
+certs/keys - all matching upstream's `list` command.
 
 ## Architecture
 

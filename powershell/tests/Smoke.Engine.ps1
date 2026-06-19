@@ -85,16 +85,24 @@ $kinds = $emitted | Group-Object Kind | Sort-Object Name
 Write-Host ("Emitted {0} wrappers across {1} kinds:" -f $emitted.Count, $kinds.Count) -Foreground Cyan
 $kinds | ForEach-Object { Write-Host ("  {0,-40} x{1}" -f $_.Name, $_.Count) }
 
-# Spot-check a derived collector and a typed role-assignment shape.
+# Assert the aggregate-`list` contract (parity with the Go collector).
+$kindNames = $kinds.Name
 $subOwner = ($emitted | Where-Object Kind -eq 'AZSubscriptionOwner' | Select-Object -First 1).Data
-$kvRa     = ($emitted | Where-Object Kind -eq 'AZKeyVaultRoleAssignment' | Select-Object -First 1).Data
 Write-Host "---"
-Write-Host ("AZSubscriptionOwner has owners: {0}, subscriptionId: {1}" -f ($null -ne $subOwner.owners), $subOwner.subscriptionId)
-Write-Host ("AZKeyVaultRoleAssignment idField 'virtualMachineId' (upstream bug) present: {0}" -f ($kvRa.PSObject.Properties.Name -contains 'virtualMachineId'))
+$fail = $false
+# Derivations must still resolve (typed role-assignments are cached, not emitted).
+if ($null -eq $subOwner.owners) { Write-Host 'FAIL: AZSubscriptionOwner has no owners' -Foreground Red; $fail = $true }
+# Typed role-assignment kinds must NOT be emitted by the aggregate.
+foreach ($k in 'AZSubscriptionRoleAssignment','AZResourceGroupRoleAssignment','AZKeyVaultRoleAssignment','AZVMRoleAssignment','AZManagementGroupRoleAssignment') {
+    if ($k -in $kindNames) { Write-Host "FAIL: typed RA $k should not be emitted" -Foreground Red; $fail = $true }
+}
+# Storage must be excluded from the aggregate.
+foreach ($k in 'AZStorageAccount','AZStorageContainer','AZStorageAccountRoleAssignment') {
+    if ($k -in $kindNames) { Write-Host "FAIL: storage $k should be excluded from aggregate" -Foreground Red; $fail = $true }
+}
+Write-Host ("Derivations resolve: {0}; typed-RA + storage excluded: {1}" -f ($null -ne $subOwner.owners), (-not $fail))
 
-$registryKinds = (Get-AzHCollectorRegistry).Kind | Sort-Object -Unique
-$missing = $registryKinds | Where-Object { $_ -notin ($kinds.Name) }
 Write-Host "---"
 if ($script:badJson) { Write-Host "$($script:badJson) JSON serialization failures" -Foreground Red; exit 1 }
-if ($missing) { Write-Host "Kinds in registry that produced NO output: $($missing -join ', ')" -Foreground Yellow }
-Write-Host "Registry kinds: $($registryKinds.Count); kinds with output: $($kinds.Count)" -Foreground Green
+if ($fail) { exit 1 }
+Write-Host "Aggregate kinds emitted: $($kinds.Count) (expected 56)" -Foreground Green

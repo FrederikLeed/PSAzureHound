@@ -67,9 +67,10 @@ function Get-AzHCollectorRegistry {
         @{ Kind = 'AZAppOwner'; Strategy = 'GraphNav'; ParentKind = 'AZApp'; Version = 'beta'; Top = 99
            PathTemplate = '/applications/{0}/owners'; ArrayField = 'owners'; ItemField = 'owner'; IdField = 'appId' }
 
+        # Upstream emits a FIC wrapper only for apps that actually have FICs.
         @{ Kind = 'AZFederatedIdentityCredential'; Strategy = 'GraphNav'; ParentKind = 'AZApp'; Version = 'beta'; Top = 99
            PathTemplate = '/applications/{0}/federatedIdentityCredentials'; ArrayField = 'fics'; ItemField = 'fic'
-           IdField = 'appId'; IncludeTenant = $true }
+           IdField = 'appId'; IncludeTenant = $true; SkipEmptyArray = $true }
 
         @{ Kind = 'AZServicePrincipalOwner'; Strategy = 'GraphNav'; ParentKind = 'AZServicePrincipal'; Version = 'beta'; Top = 999
            PathTemplate = '/servicePrincipals/{0}/owners'; ArrayField = 'owners'; ItemField = 'owner'; IdField = 'servicePrincipalId' }
@@ -106,11 +107,14 @@ function Get-AzHCollectorRegistry {
            PathTemplate = '{0}/providers/Microsoft.KeyVault/vaults'; ApiVersion = '2019-09-01'
            Context = @('subscriptionId','resourceGroup'); Cache = $true }
 
-        @{ Kind = 'AZStorageAccount'; Strategy = 'ArmChild'; ParentKind = 'AZSubscription'
+        # Storage is NOT part of upstream's aggregate `list` (only standalone
+        # subcommands). Excluded from the default run (Aggregate=$false); still
+        # reachable via -IncludeKinds AZStorageAccount/AZStorageContainer.
+        @{ Kind = 'AZStorageAccount'; Strategy = 'ArmChild'; ParentKind = 'AZSubscription'; Aggregate = $false
            PathTemplate = '{0}/providers/Microsoft.Storage/storageAccounts'; ApiVersion = '2022-05-01'
            Context = @('subscriptionId','resourceGroupId','resourceGroupName'); Cache = $true }
 
-        @{ Kind = 'AZStorageContainer'; Strategy = 'ArmChild'; ParentKind = 'AZStorageAccount'
+        @{ Kind = 'AZStorageContainer'; Strategy = 'ArmChild'; ParentKind = 'AZStorageAccount'; Aggregate = $false
            PathTemplate = '{0}/blobServices/default/containers'; ApiVersion = '2022-05-01'
            Context = @('subscriptionId','resourceGroupId','resourceGroupName','storageAccountId'); ParentIsResource = $true }
 
@@ -135,24 +139,26 @@ function Get-AzHCollectorRegistry {
            Context = @('subscriptionId','resourceGroupId','resourceGroupName'); Cache = $true }
 
         # ---- Azure Resource Manager: role assignments (typed) --------------
-        # Typed style caches a grouped object reused by the derived collectors.
+        # Typed style caches a grouped object reused by the derived collectors but
+        # is NOT emitted by the aggregate `list` (NoEmit) - matching upstream,
+        # which consumes these channels only to derive owners/contributors/UAA.
         @{ Kind = 'AZSubscriptionRoleAssignment'; Strategy = 'ArmRoleAssign'; ParentKind = 'AZSubscription'
-           Filter = 'atScope()'; IdField = 'subscriptionId'; Style = 'typed'; Cache = $true }
+           Filter = 'atScope()'; IdField = 'subscriptionId'; Style = 'typed'; Cache = $true; NoEmit = $true }
         @{ Kind = 'AZManagementGroupRoleAssignment'; Strategy = 'ArmRoleAssign'; ParentKind = 'AZManagementGroup'
-           Filter = 'atScope()'; IdField = 'managementGroupId'; Style = 'typed'; Cache = $true }
+           Filter = 'atScope()'; IdField = 'managementGroupId'; Style = 'typed'; Cache = $true; NoEmit = $true }
         @{ Kind = 'AZResourceGroupRoleAssignment'; Strategy = 'ArmRoleAssign'; ParentKind = 'AZResourceGroup'
-           IdField = 'resourceGroupId'; Style = 'typed'; Cache = $true }
+           IdField = 'resourceGroupId'; Style = 'typed'; Cache = $true; NoEmit = $true }
         @{ Kind = 'AZVMRoleAssignment'; Strategy = 'ArmRoleAssign'; ParentKind = 'AZVM'
-           IdField = 'virtualMachineId'; Style = 'typed'; Cache = $true }
+           IdField = 'virtualMachineId'; Style = 'typed'; Cache = $true; NoEmit = $true }
         # NOTE: upstream tags KeyVaultId's JSON as "virtualMachineId" (copy-paste
         # bug); replicated here for byte-compatible output.
         @{ Kind = 'AZKeyVaultRoleAssignment'; Strategy = 'ArmRoleAssign'; ParentKind = 'AZKeyVault'
-           IdField = 'virtualMachineId'; Style = 'typed'; Cache = $true }
+           IdField = 'virtualMachineId'; Style = 'typed'; Cache = $true; NoEmit = $true }
 
         # ---- Azure Resource Manager: role assignments (generic) ------------
         @{ Kind = 'AZVMScaleSetRoleAssignment'; Strategy = 'ArmRoleAssign'; ParentKind = 'AZVMScaleSet'; Style = 'generic' }
         @{ Kind = 'AZManagedClusterRoleAssignment'; Strategy = 'ArmRoleAssign'; ParentKind = 'AZManagedCluster'; Style = 'generic' }
-        @{ Kind = 'AZStorageAccountRoleAssignment'; Strategy = 'ArmRoleAssign'; ParentKind = 'AZStorageAccount'; Style = 'generic' }
+        @{ Kind = 'AZStorageAccountRoleAssignment'; Strategy = 'ArmRoleAssign'; ParentKind = 'AZStorageAccount'; Style = 'generic'; Aggregate = $false }
         @{ Kind = 'AZWebAppRoleAssignment'; Strategy = 'ArmRoleAssign'; ParentKind = 'AZWebApp'; Style = 'generic' }
         @{ Kind = 'AZFunctionAppRoleAssignment'; Strategy = 'ArmRoleAssign'; ParentKind = 'AZFunctionApp'; Style = 'generic' }
         @{ Kind = 'AZLogicAppRoleAssignment'; Strategy = 'ArmRoleAssign'; ParentKind = 'AZLogicApp'; Style = 'generic' }
@@ -160,7 +166,11 @@ function Get-AzHCollectorRegistry {
         @{ Kind = 'AZAutomationAccountRoleAssignment'; Strategy = 'ArmRoleAssign'; ParentKind = 'AZAutomationAccount'; Style = 'generic' }
 
         # ---- Key Vault access policies -------------------------------------
-        @{ Kind = 'AZKeyVaultAccessPolicy'; Strategy = 'KeyVaultPolicies'; ParentKind = 'AZKeyVault' }
+        # Upstream's aggregate `list` filters access policies to those granting
+        # Get on certificates or keys (it passes GetCerts, GetKeys); a policy is
+        # emitted if any listed permission category contains 'Get'.
+        @{ Kind = 'AZKeyVaultAccessPolicy'; Strategy = 'KeyVaultPolicies'; ParentKind = 'AZKeyVault'
+           AccessFilter = @('certificates','keys') }
 
         # ---- Derived principals (filter typed role-assignment caches) ------
         # Subscription

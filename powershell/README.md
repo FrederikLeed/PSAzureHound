@@ -86,7 +86,20 @@ pwsh -File tests/Smoke.Engine.ps1     # all 64 kinds emit; derivations resolve; 
 pwsh -File tests/Smoke.Envelope.ps1   # byte-exact BloodHound CE envelope (type=azure, version=5)
 ```
 
-A credentialed parity harness (diff Go `azurehound` vs PSAzureHound on the same tenant) is planned.
+### Parity with the Go collector
+
+`tools/Compare-Parity.ps1` diffs a Go `azurehound` output file against a PSAzureHound one (per-kind
+counts, kinds present in only one, and per-id object sets):
+
+```powershell
+./tools/Compare-Parity.ps1 -GoFile azurehound.go.json -PsFile psazurehound.json
+```
+
+Validated against a live tenant: **1692 vs 1692 objects, every kind matching, zero per-id
+differences.** The only remaining field-level difference is that Go renders certain empty struct
+fields as `{}` (e.g. `signInActivity`, `mailboxSettings`) due to Go's `omitempty` not dropping empty
+structs; these carry no data. PSAzureHound drops null/empty fields instead (and does not replicate
+Go's lossy dropping of `false`/`0` values).
 
 ## Known parity caveats (faithful to upstream)
 

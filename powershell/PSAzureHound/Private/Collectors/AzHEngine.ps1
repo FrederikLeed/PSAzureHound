@@ -24,9 +24,20 @@
 function Add-AzHContext {
     # Return a new object: the raw item's properties (in order) followed by the
     # supplied context properties. Does not mutate the original.
+    #
+    # Null / empty-string properties are dropped, approximating Go's `omitempty`
+    # so the output does not carry `"field": null` noise that AzureHound omits.
+    # (We deliberately do NOT drop false/0 the way Go does - that is lossy - and
+    # we do not reproduce Go's empty-struct `{}` artifacts, which carry no data.)
     param($Raw, [System.Collections.IDictionary]$Context)
     $o = [ordered]@{}
-    if ($Raw) { foreach ($p in $Raw.PSObject.Properties) { $o[$p.Name] = $p.Value } }
+    if ($Raw) {
+        foreach ($p in $Raw.PSObject.Properties) {
+            if ($null -eq $p.Value) { continue }
+            if ($p.Value -is [string] -and $p.Value -eq '') { continue }
+            $o[$p.Name] = $p.Value
+        }
+    }
     if ($Context) { foreach ($k in $Context.Keys) { $o[$k] = $Context[$k] } }
     [pscustomobject]$o
 }
@@ -153,8 +164,12 @@ function Invoke-AzHStrategy_GraphNav {
             $e[$Spec.IdField] = $parentId
             [pscustomobject]$e
         }
+        $arrayValue = ConvertTo-AzHNullableArray $children
+        # Upstream skips the wrapper entirely for parents with no children (e.g.
+        # federated identity credentials are only emitted when present).
+        if ($Spec.SkipEmptyArray -and $null -eq $arrayValue) { continue }
         $data = [ordered]@{}
-        $data[$Spec.ArrayField] = ConvertTo-AzHNullableArray $children
+        $data[$Spec.ArrayField] = $arrayValue
         $data[$Spec.IdField] = $parentId
         if ($Spec.IncludeTenant) { $data['tenantId'] = $Ctx.TenantId; $data['tenantName'] = $Ctx.TenantName }
         Write-AzHObject $Ctx $Spec.Kind ([pscustomobject]$data)
@@ -226,7 +241,9 @@ function Invoke-AzHStrategy_ArmRoleAssign {
             $data['roleAssignments'] = ConvertTo-AzHNullableArray $arr
             $data[$Spec.IdField] = $scopeId
             $obj = [pscustomobject]$data
-            Write-AzHObject $Ctx $Spec.Kind $obj
+            # Typed role-assignment kinds are cached for the derived collectors but
+            # not emitted by the aggregate (NoEmit), matching upstream's `list`.
+            if (-not $Spec.NoEmit) { Write-AzHObject $Ctx $Spec.Kind $obj }
             if ($null -ne $grouped) { $grouped.Add($obj) }
         }
         else {
@@ -273,6 +290,15 @@ function Invoke-AzHStrategy_KeyVaultPolicies {
         $policies = $kv.properties.accessPolicies
         if (-not $policies) { continue }
         foreach ($policy in $policies) {
+            # Aggregate `list` keeps only policies granting Get on the configured
+            # permission categories (upstream passes certificates + keys).
+            if ($Spec.AccessFilter) {
+                $keep = $false
+                foreach ($cat in $Spec.AccessFilter) {
+                    if (@($policy.permissions.$cat) -contains 'Get') { $keep = $true; break }
+                }
+                if (-not $keep) { continue }
+            }
             Write-AzHObject $Ctx $Spec.Kind (Add-AzHContext $policy ([ordered]@{ keyVaultId = $kvId }))
         }
     }
@@ -425,6 +451,10 @@ function Invoke-AzHCollection {
     }
 
     foreach ($spec in Get-AzHCollectorRegistry) {
+        # Non-aggregate collectors (e.g. storage) run only when explicitly named.
+        if ($spec.Aggregate -eq $false -and -not ($kindSet -and $kindSet.Contains($spec.Kind))) {
+            continue
+        }
         $fn = "Invoke-AzHStrategy_$($spec.Strategy)"
         Write-Verbose "Collecting $($spec.Kind) [$($spec.Strategy)]"
         try {
